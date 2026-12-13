@@ -1,0 +1,6 @@
+*.exe
+*.dll
+*.zip
+运行记录.txt
+last-ok.txt
+task-test.xml

@@ -1,0 +1,19 @@
+﻿Windows 更新自动延期   |   Windows 11 中文版
+
+保留已经安装的程序原位置，同一台电脑不必重复安装。此压缩包仅作备份。
+首次安装时，先在 Windows 更新页面用日历设置暂停到期日。在可长期保留的普通用户目录解压后双击 WinPause35-v3.exe。
+它会打开 Windows 更新，核对当前日期并尝试读取日历，确认后以当前用户注册“Windows 更新自动延期”。成功时会显示下次运行时间。
+本程序不更改系统服务、策略、注册表和电源选项，不会执行重启。
+
+每天 10:00 尝试将现有暂停截止日延长至当天之后第 35 个自然日。需要用户已登录且桌面可交互。
+登录后 45 秒或解锁后 15 秒检查是否漏跑。当天成功后跳过。运行时可能弹出系统设置窗口，请暂时不要操作日历。
+自动延期后会再次读取系统日期，错误会保存在程序旁边的运行记录中。Windows 的控件或日期格式变更可能导致无法延期。
+要安排维护，请在 Windows 更新页面手动点“继续更新”。本程序不会重新暂停已恢复的更新。建议每个月预留时间安装安全补丁。
+如需重新开启自动延期，请先重新暂停 Windows 更新，再次双击原程序选“是”。
+取消自动延期，请双击原程序选“否”并确认，或在任务计划程序删除上述同名任务。移除任务不改变当前已选的暂停日期。
+
+供复核的编译方式（.NET Framework 4.8 的 64 位开发环境）
+csc /platform:x64 /target:exe MakeWUI.cs
+MakeWUI.exe
+csc /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:Microsoft.CSharp.dll /r:System.Windows.Forms.dll /r:System.Xml.Linq.dll /link:WUInterop.dll /out:WinPause35-v3.exe WinPause35.cs
+MakeWUI.cs 仅生成系统 UIAutomationCore.dll 的类型库引用，编译时嵌入程序，运行时无需另装组件。
