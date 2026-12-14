@@ -1,4 +1,4 @@
-﻿// Windows 11: 延长现有的 Windows 更新暂停日期。仅操作已确认的系统日历。
+// Windows 11: 延长现有的 Windows 更新暂停日期。仅操作已确认的系统日历。
 // Compile x64 with .NET Framework 4.8, /link:WUInterop.dll (MakeWUI.cs), System.Windows.Forms, Microsoft.CSharp.
 using System;
 using System.Collections.Generic;
@@ -18,7 +18,7 @@ using System.Reflection;
 using A = NativeUIA.IUIAutomationElement;
 [assembly:AssemblyTitle("Windows 更新自动延期")]
 [assembly:AssemblyDescription("使用 Windows 更新的日历延长现有暂停日期。仅限当前用户。")]
-[assembly:AssemblyVersion("1.0.0.0")]
+[assembly:AssemblyVersion("1.0.1.0")]
 internal static class WinPause {
     const string Title="Windows 更新自动延期";
     const string Mark="WinPause35.Calendar.1";
@@ -130,6 +130,13 @@ internal static class WinPause {
     static bool Banner(string name){
         return name!=null && Regex.IsMatch(name,@"更新已暂停|已暂停更新|已暂停.*(?:直到|至)|updates?\s+paused|paused\s+until",RegexOptions.IgnoreCase);
     }
+    static bool MatchingDates(DateTime status,DateTime picker,bool resume,bool check){
+        return resume && !check && status!=DateTime.MinValue && status==picker;
+    }
+    // Retry only an empty or missing frame, before any selection.
+    static bool ShouldReopen(int emptyReads,double seconds,bool sawContent,bool reopened,bool verifying){
+        return !verifying && !sawContent && !reopened && emptyReads>=3 && seconds>=8;
+    }
     static void Test(){
         var begin=new DateTime(2024,1,1);
         for(int i=0;i<3660;i++){
@@ -144,6 +151,16 @@ internal static class WinPause {
         Assert(ParseDay("2027/02/29")==DateTime.MinValue && !Banner("暂停更新") && Banner("更新已暂停，直到 2027/1/17 为止"),"状态识别错误");
         Assert(!Due(t.AddHours(10),Day(t))&&!Due(t,Day(t.AddDays(-1)))&&Due(t.AddHours(10),Day(t.AddDays(-1)))&&Due(t,Day(t.AddDays(-2))),"时间判定错误");
         Assert(ParseDay("\u200e2027\u200f/\u200e1\u200e/\u200e17\u200e")==t.AddDays(35),"方向符号处理失败");
+        Assert(MatchingDates(t,t,true,false) && !MatchingDates(t,t.AddDays(1),true,false) &&
+            !MatchingDates(t,t,false,false) && !MatchingDates(t,t,true,true) &&
+            !MatchingDates(DateTime.MinValue,DateTime.MinValue,true,false),"页面交叉核验错误");
+        Assert(!ShouldReopen(2,9,false,false,false) && !ShouldReopen(4,7,false,false,false) &&
+            ShouldReopen(5,10,false,false,false) && !ShouldReopen(5,10,true,false,false) &&
+            !ShouldReopen(5,10,false,true,false) && !ShouldReopen(5,10,false,false,true),"空窗口重试条件错误");
+        var failureDay=t.AddDays(1);
+        Assert(Due(failureDay.AddHours(10),Day(t)) && Day(failureDay.AddDays(35))=="2027-01-18" &&
+            Index(Enumerable.Range(0,36).Select(n=>failureDay.AddDays(n).Day).ToArray(),34,t.AddDays(35),failureDay)==35,
+            "跨年补跑测试失败");
         CheckXML(TaskXML(t),true);
     }
 
@@ -152,6 +169,10 @@ internal static class WinPause {
     [DllImport("user32.dll")]static extern bool CloseDesktop(IntPtr d);
     [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr hwnd,int command);
+    [DllImport("user32.dll")]static extern bool IsIconic(IntPtr hwnd);
+    delegate bool ChildCallback(IntPtr hwnd,IntPtr param);
+    [DllImport("user32.dll")]static extern bool EnumChildWindows(IntPtr parent,ChildCallback cb,IntPtr param);
+    [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
     static bool Unlocked(){IntPtr d=OpenInputDesktop(0,false,0x0100);if(d==IntPtr.Zero)return false;CloseDesktop(d);return true;}
     static bool Genuine(int id){
         try {
@@ -172,7 +193,7 @@ internal static class WinPause {
         try{using(var p=Process.GetProcessById(pid))return p.ProcessName.Equals("SystemSettings",StringComparison.OrdinalIgnoreCase);}
         catch{return false;}
     }
-    static bool noted=false,dayNote=false;
+    static bool dayNote=false;
     static List<A> Windows(int pid){
         var rs=new List<A>();
         foreach(A w in Find(UI.GetRootElement(),2,UI.CreateTrueCondition())){
@@ -184,78 +205,103 @@ internal static class WinPause {
         }
         return rs;
     }
-    static List<A> ByClass(A w,string cls){return Find(w,4,UI.CreatePropertyCondition(30012,cls));}
-    class Page{public A win,picker;public int pid;public DateTime current;}
+    class Page{public A win,picker;public int pid;public DateTime current;public IntPtr frame;}
     static string Value(A p){
         try{var v=p.GetCurrentPattern(10002) as IUIAutomationValuePattern;return v!=null?v.CurrentValue:p.CurrentName;}
         catch(COMException){return p.CurrentName;}
     }
-    static DateTime FromSystem(){
-        try{
-            using(var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings",false)){
-                if(key==null)return DateTime.MinValue;
-                var raw=Convert.ToString(key.GetValue("PauseUpdatesExpiryTime"));
-                DateTimeOffset offset;
-                if(DateTimeOffset.TryParse(raw,Inv,DateTimeStyles.AssumeUniversal,out offset))return offset.LocalDateTime.Date;
-            }
-        }catch{}
-        return DateTime.MinValue;
+    // Some Settings pages expose their controls through the child HWND only.
+    static List<A> SettingsContent(A frame,IntPtr hwnd,out A content){
+        content=frame;
+        var items=Find(frame,4,UI.CreateTrueCondition());
+        if(items.Count!=0 || hwnd==IntPtr.Zero)return items;
+        var children=new List<IntPtr>();
+        EnumChildWindows(hwnd,delegate(IntPtr h,IntPtr unused){
+            int id;GetWindowThreadProcessId(h,out id);
+            if(id!=0 && Genuine(id))children.Add(h);
+            return children.Count<12;
+        },IntPtr.Zero);
+        foreach(var h in children){
+            try{
+                var child=UI.ElementFromHandle(h);
+                if(child==null||!Genuine(child.CurrentProcessId))continue;
+                var tree=Find(child,4,UI.CreateTrueCondition());
+                if(tree.Count>items.Count){items=tree;content=child;}
+                if(tree.Count>15)break;
+            }catch(COMException){}
+        }
+        if(items.Count>0)Log("从系统设置子窗口读到 "+items.Count+" 个控件。");
+        return items;
     }
-    static Page ReadPage(){
+    static Page ReadPage(ref bool sawContent,ref string status){
         var wins=Windows(-1);
-        bool diag=!noted;
-        if(diag)Log("系统设置窗口数 "+wins.Count);
+        status=wins.Count==0?"未找到设置窗口":"设置窗口未显示更新控件";
         foreach(var w in wins){
-            var all=Find(w,4,UI.CreateTrueCondition());
-            if(diag)Log("窗口类型 "+w.CurrentClassName+"，控件数 "+all.Count);
-            DateTime bannerDate=DateTime.MinValue;bool pause=false,resume=false,check=false;
-            var candidates=new List<A>();var buttons=new List<A>();
+            var hwnd=w.CurrentNativeWindowHandle;
+            A content;
+            var all=SettingsContent(w,hwnd,out content);
+            if(all.Count==0){
+                status="设置窗口为空，最小化="+(hwnd!=IntPtr.Zero && IsIconic(hwnd));
+                continue;
+            }
+            sawContent=true;
+            status="已读到 "+all.Count+" 个控件，等待 Windows 更新页面";
+            var banners=new List<A>();var buttons=new List<A>();
+            var candidates=new List<A>();var actions=new List<A>();
             foreach(A b in all){
-                string cls=b.CurrentClassName??"";
-                string name=b.CurrentName??"";
+                string id=b.CurrentAutomationId??"";
                 int type=b.CurrentControlType;
-                if(name.Contains("暂停更新")||name.Contains("Pause updates"))pause=true;
-                if(name=="继续更新"||name=="恢复更新"||name=="Resume updates")resume=true;
-                if(name=="检查更新"||name=="Check for updates")check=true;
-                if(Banner(name)&&ParseDay(name)!=DateTime.MinValue)bannerDate=ParseDay(name);
-                if(cls.IndexOf("CalendarDatePicker",StringComparison.OrdinalIgnoreCase)>=0)candidates.Add(b);
-                if(type==50000 && Regex.IsMatch(b.CurrentAutomationId??"", @"^SystemSettings_MusUpdate_PauseUpdate\d*_Button$"))buttons.Add(b);
-                if(diag && (Banner(name)||name.Contains("暂停更新")||name=="继续更新"||ParseDay(name)!=DateTime.MinValue||
-                    cls.Contains("Calendar")||Regex.IsMatch(b.CurrentAutomationId??"","pause",RegexOptions.IgnoreCase))){
-                    if(Banner(name))Log("暂停文字 "+name.Substring(0,Math.Min(name.Length,115)));
-                    Log("更新控件 "+cls+" "+type+" "+b.CurrentAutomationId+" "+ParseDay(name).ToString("yyyy-MM-dd",Inv)+" 标题="+Banner(name)+" 系统进程="+Genuine(b.CurrentProcessId));
-                }
+                if(type==50020 && Regex.IsMatch(id,@"^SystemSettings_MusUpdate_UpdateStatus\d*_DescriptionTextBlock$") && Banner(b.CurrentName))banners.Add(b);
+                if(type==50000 && Regex.IsMatch(id,@"^SystemSettings_MusUpdate_UpdateActionButton\d*_Button$"))actions.Add(b);
+                if(type==50000 && Regex.IsMatch(id,@"^SystemSettings_MusUpdate_PauseUpdate\d*_Button$"))buttons.Add(b);
+                if((b.CurrentClassName??"").IndexOf("CalendarDatePicker",StringComparison.OrdinalIgnoreCase)>=0)candidates.Add(b);
             }
-            if(diag && all.Count>15)noted=true;
-            if(buttons.Count==1)candidates=buttons;
-            if(candidates.Count!=1)continue;
+            if(buttons.Count>0)candidates=buttons;
+            if(candidates.Count!=1 || actions.Count!=1)continue;
             var p=candidates[0];int pid=p.CurrentProcessId;
-            if(!Genuine(pid))continue;
+            if(!Genuine(pid) || actions[0].CurrentProcessId!=pid)continue;
+            string action=actions[0].CurrentName??"";
+            bool resume=action=="继续更新"||action=="恢复更新"||action=="Resume updates";
+            bool check=action=="检查更新"||action=="Check for updates";
             var value=ParseDay(Value(p));if(value==DateTime.MinValue)value=ParseDay(p.CurrentName);
-            if(value==DateTime.MinValue && bannerDate==DateTime.MinValue && resume && Banner(p.CurrentName) && buttons.Count==1){
-                var systemDate=FromSystem();
-                if(systemDate>=DateTime.Today && systemDate<=DateTime.Today.AddDays(35))value=systemDate;
-                if(diag)Log("系统只读日期 "+Day(systemDate));
-            }
-            if(diag)Log("日历日期 "+Day(value)+"，主标题 "+Day(bannerDate)+"，继续更新="+resume);
-            if(value!=DateTime.MinValue&&bannerDate!=DateTime.MinValue&&value!=bannerDate)continue;
-            if(bannerDate!=DateTime.MinValue || (resume && value!=DateTime.MinValue))
-                return new Page{win=w,picker=p,pid=pid,current=bannerDate==DateTime.MinValue?value:bannerDate};
-            if(pause && !resume && check && value==DateTime.MinValue)return new Page{win=w,picker=p,pid=pid,current=DateTime.MinValue};
+            var bannerDate=banners.Count==1 && banners[0].CurrentProcessId==pid ? ParseDay(banners[0].CurrentName) : DateTime.MinValue;
+            status="主标题 "+Day(bannerDate)+"，日历 "+Day(value)+"，继续更新="+resume+"，检查更新="+check;
+            if(MatchingDates(bannerDate,value,resume,check))
+                return new Page{win=content,picker=p,pid=pid,current=bannerDate,frame=hwnd};
+            if(check && banners.Count==0 && value==DateTime.MinValue && !Banner(p.CurrentName) && buttons.Count==1)
+                return new Page{win=content,picker=p,pid=pid,current=DateTime.MinValue,frame=hwnd};
         }
         return null;
     }
     static Page WaitPage(DateTime expect){
-        var sw=Stopwatch.StartNew();string why="未能同时核对 Windows 更新的暂停状态和日期。";
+        var sw=Stopwatch.StartNew();string why="",previous=null;
+        bool sawContent=false,reopened=false;
+        int emptyReads=0,unpausedPid=-1;
+        double unpausedSince=0;
+        bool verifying=expect!=DateTime.MinValue;
         do{
+            if(!Unlocked())throw new OperationCanceledException("桌面已锁定，解锁后补跑。");
             try{
-                var pg=ReadPage();
-                if(pg!=null && (expect==DateTime.MinValue || pg.current==expect))return pg;
-                if(pg!=null)why="页面显示的截止日期与预期不符。";
-            }catch(COMException e){why=e.Message;}
+                var pg=ReadPage(ref sawContent,ref why);
+                if(previous!=why){Log(why);previous=why;}
+                if(pg!=null && pg.current!=DateTime.MinValue && (!verifying || pg.current==expect))return pg;
+                if(pg!=null && pg.current==DateTime.MinValue && !verifying){
+                    if(unpausedPid!=pg.pid){unpausedPid=pg.pid;unpausedSince=sw.Elapsed.TotalSeconds;}
+                    if(sw.Elapsed.TotalSeconds-unpausedSince>=6){
+                        if(PauseHint().Length==0)return pg;
+                        why="系统仍记录暂停日期，等待设置页面同步";
+                    }
+                }else unpausedPid=-1;
+            }catch(COMException e){why="设置页面暂时不可用 (0x"+e.HResult.ToString("X8")+")";unpausedPid=-1;}
+            if(!sawContent)emptyReads++;
+            if(ShouldReopen(emptyReads,sw.Elapsed.TotalSeconds,sawContent,reopened,verifying)){
+                if(!Unlocked())throw new OperationCanceledException("桌面已锁定，解锁后补跑。");
+                Log("设置窗口持续为空或已消失，重新打开 Windows 更新一次。");
+                reopened=true;api=null;OpenUpdatePage();sw.Restart();
+            }
             Thread.Sleep(600);
         }while(sw.Elapsed.TotalSeconds<25);
-        throw new InvalidOperationException(why+" 请在“设置 → Windows 更新”确认暂停日期。");
+        throw new InvalidOperationException((verifying?"未能复核选定日期 "+Day(expect):"读取暂停日期超时，未选择日期")+"。"+why+"。");
     }
     class Cell{public int day;public bool selected,enabled;public double x,y;public IUIAutomationSelectionItemPattern act;}
     static Cell Target(Page page,DateTime today,bool probe){
@@ -294,10 +340,22 @@ internal static class WinPause {
         if(index-pos!=(today.AddDays(35)-page.current).Days)return null;
         return cells[index];
     }
+    static void CheckCurrent(Page page,DateTime today){
+        for(int i=0;i<4;i++){
+            Assert(Unlocked() && DateTime.Today==today,"桌面已锁定或日期已变更，本次跳过。");
+            var date=ParseDay(Value(page.picker));
+            if(date==DateTime.MinValue)date=ParseDay(page.picker.CurrentName);
+            if(date==page.current)return;
+            if(date!=DateTime.MinValue)break;
+            Thread.Sleep(200);
+        }
+        throw new InvalidOperationException("暂停日期已变更或无法读取，本次跳过。");
+    }
     static Cell GetDay(Page page,DateTime today,bool probe){
         Assert(page.current>=today && page.current<=today.AddDays(35),"暂停范围异常。");
         var opener=page.picker.GetCurrentPattern(10000) as IUIAutomationInvokePattern;
         Assert(page.picker.CurrentIsEnabled!=0 && opener!=null,"暂停日历不可用。");
+        CheckCurrent(page,today);
         opener.Invoke();
         var sw=Stopwatch.StartNew();
         do{
@@ -312,7 +370,7 @@ internal static class WinPause {
     static string Extend(bool first){
         DateTime today=DateTime.Today;var target=today.AddDays(35);
         bool wasOpen=Windows(-1).Count>0;
-        Log("开始核对系统日期。");
+        Log("WinPause35 1.0.1 开始核对系统日期，模式="+(first?"手动":"自动")+"，原有设置窗口="+wasOpen+"。");
         OpenUpdatePage();
         Thread.Sleep(1700);
         var pg=WaitPage(DateTime.MinValue);
@@ -326,9 +384,8 @@ internal static class WinPause {
         if(changed||first&&pg.current==target){
             var chosen=GetDay(pg,today,!changed);
             if(changed){
-                Assert(Unlocked() && DateTime.Today==today && chosen.act.CurrentIsSelected==0,"日期或会话状态改变，未操作。");
-                var check=ParseDay(Value(pg.picker));
-                Assert(check==DateTime.MinValue || check==pg.current,"用户已修改暂停日期，本次跳过。");
+                CheckCurrent(pg,today);
+                Assert(chosen.act.CurrentIsSelected==0,"日历选中项已变更，未操作。");
                 // On WinUI's single-selection calendar AddToSelection activates an unselected day.
                 // Avoid clearing the current selection first, which could momentarily resume updates.
                 chosen.act.AddToSelection();
@@ -346,12 +403,48 @@ internal static class WinPause {
         Log(txt);
         if(!first)SaveSuccess(today);
         if(!wasOpen && !first){
-            var h=pg.win.CurrentNativeWindowHandle;
+            var h=pg.frame;
             if(h!=IntPtr.Zero && GetForegroundWindow()==h) ShowWindowAsync(h,6);
         }
         return txt;
     }
 
+    static string PauseHint(){
+        try{
+            using(var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\WindowsUpdate\UpdatePolicy\PolicyState",false)){
+                if(key==null)return "";
+                DateTimeOffset quality,feature;
+                if(Convert.ToInt32(key.GetValue("QualityUpdatesPaused"))==1 && Convert.ToInt32(key.GetValue("FeatureUpdatesPaused"))==1 &&
+                    DateTimeOffset.TryParse(Convert.ToString(key.GetValue("PauseQualityUpdatesEndTime")),Inv,DateTimeStyles.AssumeUniversal,out quality) &&
+                    DateTimeOffset.TryParse(Convert.ToString(key.GetValue("PauseFeatureUpdatesEndTime")),Inv,DateTimeStyles.AssumeUniversal,out feature) &&
+                    quality.LocalDateTime.Date==feature.LocalDateTime.Date && quality.LocalDateTime>DateTime.Now && feature.LocalDateTime>DateTime.Now)
+                    return "\r\n系统记录的暂停日期为 "+Day(quality.LocalDateTime)+"，请以设置页面为准。";
+            }
+        }catch{}
+        return "";
+    }
+    // A daily warning must not keep the scheduled task and mutex alive indefinitely.
+    sealed class Notice : Form {
+        protected override bool ShowWithoutActivation {get{return true;}}
+        public Notice(string msg){
+            Text=Title;
+            StartPosition=FormStartPosition.CenterScreen;
+            FormBorderStyle=FormBorderStyle.FixedDialog;
+            MaximizeBox=false;MinimizeBox=false;
+            AutoScaleMode=AutoScaleMode.Font;
+            AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;
+            var body=new Label{AutoSize=true,Text=msg,UseMnemonic=false,
+                Padding=new Padding(18),MaximumSize=new System.Drawing.Size(510,0)};
+            Controls.Add(body);
+        }
+    }
+    static void Notify(string msg){
+        using(var notice=new Notice(msg+"\r\n\r\n详情见程序旁的运行记录。此提示将在 12 秒后关闭。"))
+        using(var timer=new System.Windows.Forms.Timer{Interval=12000}){
+            timer.Tick+=delegate{timer.Stop();notice.Close();};
+            timer.Start();Application.Run(notice);
+        }
+    }
     static void Info(string msg){MessageBox.Show(msg,Title,MessageBoxButtons.OK,MessageBoxIcon.Information,MessageBoxDefaultButton.Button1,MessageBoxOptions.DefaultDesktopOnly);}
     static int Run(string mode){
         if(mode=="--self-test"){Test();return 0;}
@@ -360,7 +453,8 @@ internal static class WinPause {
             string last=File.Exists(Stamp)?File.ReadAllText(Stamp).Trim():"";
             if(last=="manual"||!Due(DateTime.Now,last))return 0;
             if(!Unlocked()){Log("桌面锁定，待解锁后补跑。");return 0;}
-            Extend(false);return 0;
+            try{Extend(false);}catch(OperationCanceledException ex){Log(ex.Message);}
+            return 0;
         }
         Test();
         dynamic folder=Folder();
@@ -402,10 +496,12 @@ internal static class WinPause {
             try{
                 return Run(mode);
             }catch(Exception e){
-                string reason=e.Message+" (0x"+e.HResult.ToString("X8")+")";
+                string reason=e.Message+" (0x"+e.HResult.ToString("X8")+")"+(mode=="--daily"?PauseHint():"");
                 try{Log("未完成 "+mode+"  "+reason+" "+e.StackTrace);}catch{}
-                if(mode==""||mode=="--daily"){
-                    MessageBox.Show((mode=="--daily"?"今天未能确认延期。":"未能完成核验或安装。")+"\r\n"+reason+
+                if(mode=="--daily"){
+                    try{if(Unlocked())Notify("今天未能确认延期，下次解锁或登录时会再试。\r\n"+reason);}catch{}
+                }else if(mode==""){
+                    MessageBox.Show("未能完成核验或安装。\r\n"+reason+
                         "\r\n\r\n请检查“设置 → Windows 更新”的实际暂停日期。运行记录位于程序同一文件夹。",Title,MessageBoxButtons.OK,MessageBoxIcon.Warning,
                         MessageBoxDefaultButton.Button1,MessageBoxOptions.DefaultDesktopOnly);
                 }
