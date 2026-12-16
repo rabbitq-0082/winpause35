@@ -4,3 +4,8 @@
 运行记录.txt
 last-ok.txt
 task-test.xml
+延期状态.txt
+*.txt.*.tmp
+备份/
+发布/
+*后台版说明.md
