@@ -4,9 +4,7 @@
 
 WinPause35 把 Windows 更新已有的暂停期延长到今天之后的第 35 天。每天检查时不会打开“设置”、点击日历或弹出对话框。你选择“继续更新”后，程序不会自行重新暂停。
 
-[**下载 WinPause35.zip（v1.1.0）**](https://github.com/rabbitq-0082/winpause35/raw/7507fe9fd7c9c4bb545befb738779c2d00cfe927/v1.1.0/WinPause35.zip) · [查看使用与编译说明](说明.txt) · [查看源码](WinPause35.cs)
-
-Releases 中的 v1.0.x 会调用系统日历。需要纯后台版时，请用上方的 v1.1.0 下载链接。
+[**下载 WinPause35.zip（v1.1.0）**](https://github.com/rabbitq-0082/winpause35/releases/download/v1.1.0/WinPause35.zip) · [版本记录](https://github.com/rabbitq-0082/winpause35/releases) · [使用与编译说明](说明.txt) · [查看源码](WinPause35.cs)
 
 > 持续延期也会推迟安全补丁。请定期禁用任务，进入“设置 → Windows 更新”，选择“继续更新”并完成维护。程序无法保证电脑永远不重启。
 
