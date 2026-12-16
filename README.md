@@ -1,23 +1,7 @@
-# WinPause35
+# WinPause35 下载
 
-WinPause35 通过 Windows 11 的“暂停更新”日历延长已有的暂停期，减少电脑跨夜运行任务时意外重启的风险。适用于提供日期选择日历的 Windows 11 中文版。已在 Windows 11 家庭中文版 26H2（x64，26300.10248）实测手动补跑，重新打开设置后确认了新日期。
+[下载 WinPause35 v1.1.0 纯后台版](https://github.com/rabbitq-0082/winpause35/raw/refs/heads/downloads/v1.1.0/WinPause35.zip) · [使用说明和源码](https://github.com/rabbitq-0082/winpause35/tree/main)
 
-[下载最新版 WinPause35.zip](https://github.com/rabbitq-0082/winpause35/releases/latest/download/WinPause35.zip) · [查看版本记录](https://github.com/rabbitq-0082/winpause35/releases)
+适用于 Windows 11 x64。双击仅检查状态。已有计划任务请保留程序路径和 `--daily` 参数。持续延期会推迟安全补丁，请定期停用任务并安装更新。
 
-## 从 1.0.0 升级
-
-等程序退出后，将压缩包里的 WinPause35-v3.exe 复制到原安装目录，覆盖同名文件。保留原路径和文件名，已有计划任务会继续使用新版。
-
-1.0.1 改进了读取设置窗口的方式。如果窗口一直为空或消失，程序最多重新打开一次。页面标题与日历日期一致、且系统显示已暂停时，程序才会尝试延期。自动运行失败时，提示会在 12 秒后关闭，详情可在运行记录中查看。
-
-## 使用方法
-
-1. 从 Releases 下载 WinPause35.zip，解压到准备长期保留的文件夹。
-2. 打开“设置 → Windows 更新”，先手动暂停更新。
-3. 双击 WinPause35-v3.exe。看到下次执行时间即表示任务已注册。
-
-任务每天 10:00 尝试将暂停日期延到当天之后第 35 天。错过时在登录或解锁后补跑，运行期间可能短暂显示设置窗口。需要桌面可交互，系统界面变更可能影响运行。运行记录保存在程序旁。
-
-需要安装补丁时，在 Windows 更新页面点击“继续更新”。要重新启用延期，先再次手动暂停，再双击原程序并选“是”。要卸载任务，双击原程序并选“否”，确认后再删除文件。请定期安排时间安装安全补丁。
-
-源码编译说明见 [说明.txt](说明.txt)。
+`WinPause35.zip` 的 SHA-256 为 `1194c16ffde47d3130a7eea6d077019c56d3c094d160c7b9d028b47ad7b6afd2`。
